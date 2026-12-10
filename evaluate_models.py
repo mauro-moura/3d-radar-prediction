@@ -23,6 +23,11 @@ Usage (see run_experiments.sh):
 Model spec: "Label=path". The architecture is inferred from the label/file name
 (contains "dlinear" -> DLinear, otherwise ConvLSTM); force it with
 "Label=path:dlinear" or "Label=path:convlstm".
+
+Single-level (CMAX) experiment: with --test-data output_data/test_data_cmax.nc,
+a model trained on the full altitude cube can still be compared by appending
+":colmax" to its spec ("Label=path:convlstm:colmax"): it is fed --test-data-3d
+and its prediction is reduced with max over altitude.
 """
 import os
 import json
@@ -62,14 +67,19 @@ def contiguous_mask(times, seq_len, pred_len, step_minutes):
 # Models
 # --------------------------------------------------------------------------- #
 def parse_model_spec(spec):
+    """"Label=path[:dlinear|convlstm][:colmax]" -> (label, path, arch, colmax)."""
     label, _, rest = spec.partition("=")
-    path, arch = rest, None
-    if rest.rsplit(":", 1)[-1].lower() in ("dlinear", "convlstm"):
-        path, arch = rest.rsplit(":", 1)
-        arch = arch.lower()
+    path, arch, colmax = rest, None, False
+    while path.rsplit(":", 1)[-1].lower() in ("dlinear", "convlstm", "colmax"):
+        path, flag = path.rsplit(":", 1)
+        flag = flag.lower()
+        if flag == "colmax":
+            colmax = True
+        else:
+            arch = flag
     if arch is None:
         arch = "dlinear" if "dlinear" in (label + os.path.basename(path)).lower() else "convlstm"
-    return label.strip(), path.strip(), arch
+    return label.strip(), path.strip(), arch, colmax
 
 
 def load_model(path, arch, seq_len, pred_len, features):
@@ -162,7 +172,8 @@ def compute_metrics(obs, pred, thresholds):
 # --------------------------------------------------------------------------- #
 # Figures
 # --------------------------------------------------------------------------- #
-def plot_sample(idx, alt_idx, obs, preds, lats, lons, alts, out_path, cmap, vmin=None, vmax=None, time_label=""):
+def plot_sample(idx, alt_idx, obs, preds, lats, lons, alts, out_path, cmap, vmin=None, vmax=None, time_label="",
+                level_label=None):
     names = ["Observed"] + list(preds)
     fields = [obs[idx, :, :, alt_idx]] + [preds[k][idx, :, :, alt_idx] for k in preds]
     if vmin is None:
@@ -198,7 +209,8 @@ def plot_sample(idx, alt_idx, obs, preds, lats, lons, alts, out_path, cmap, vmin
     if errs:
         fig.colorbar(im_e, ax=axes[1, 1:].tolist(), label="Error (dBZ)", shrink=0.9)
 
-    fig.suptitle(f"Test window {idx} {time_label} — altitude {alts[alt_idx]:g} m")
+    level = level_label or f"altitude {alts[alt_idx]:g} m"
+    fig.suptitle(f"Test window {idx} {time_label} — {level}")
     fig.savefig(out_path, dpi=200)
     plt.close(fig)
 
@@ -223,6 +235,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--test-data", default="output_data/test_data.nc")
     parser.add_argument("--target-var", default="dbzh")
+    parser.add_argument("--test-data-3d", default="output_data/test_data.nc",
+                        help="Full-altitude test cube fed to models marked ':colmax'")
     parser.add_argument("--scaler", default="scaler.save")
     parser.add_argument("--model", action="append", default=[], help='"Label=path[:dlinear|convlstm]" (repeatable)')
     parser.add_argument("--pysteps", action="store_true", help="Also run the PySTEPS optical-flow baseline")
@@ -256,6 +270,7 @@ def main():
     lats = ds["lat"].values if "lat" in ds.coords else np.arange(arr.shape[1])
     lons = ds["lon"].values if "lon" in ds.coords else np.arange(arr.shape[2])
     alts = ds["altitude"].values if "altitude" in ds.coords else np.arange(arr.shape[3])
+    level_label = "column max (CMAX)" if ds.attrs.get("level") == "column_max" else None
     times = ds["time"].values if "time" in ds.coords else None
     scaler = joblib.load(args.scaler)
 
@@ -278,13 +293,27 @@ def main():
         except ImportError as e:
             print(f"WARNING: PySTEPS not available ({e}); skipping. Install: pip install pysteps opencv-python-headless")
 
+    arr3d = None
     for spec in args.model:
-        label, path, arch = parse_model_spec(spec)
+        label, path, arch, colmax = parse_model_spec(spec)
         if not os.path.exists(path):
             print(f"WARNING: {path} not found; skipping {label}")
             continue
-        print(f"Predicting with {label} ({arch}) from {path}")
-        preds[label] = inverse(scaler, predict_model(path, arch, arr, s, args.pred_len, args.batch_size))
+        if colmax:
+            if arr3d is None:
+                ds3 = xr.open_dataset(args.test_data_3d)
+                if times is not None and not np.array_equal(ds3["time"].values, times):
+                    raise SystemExit(f"{args.test_data_3d} and {args.test_data} have different time axes")
+                arr3d = ds3[args.target_var].values
+                print("3-D test array (for :colmax models):", arr3d.shape)
+            print(f"Predicting with {label} ({arch}, full altitude -> column max) from {path}")
+            p = predict_model(path, arch, arr3d, s, args.pred_len, args.batch_size).max(axis=-1, keepdims=True)
+        else:
+            print(f"Predicting with {label} ({arch}) from {path}")
+            p = predict_model(path, arch, arr, s, args.pred_len, args.batch_size)
+        if p.shape != arr[s:].shape:
+            raise SystemExit(f"{label}: prediction shape {p.shape} != target shape {arr[s:].shape}")
+        preds[label] = inverse(scaler, p)
 
     # ---------------- metrics ----------------
     rows, rows_alt = [], []
@@ -328,7 +357,7 @@ def main():
             if not 0 <= a < obs.shape[-1]:
                 continue
             path = os.path.join(out_dir, f"sample{i}_alt{a}.png")
-            plot_sample(i, a, obs, preds, lats, lons, alts, path, args.cmap, args.vmin, args.vmax, tl)
+            plot_sample(i, a, obs, preds, lats, lons, alts, path, args.cmap, args.vmin, args.vmax, tl, level_label)
             print("Figure:", path)
 
     if args.save_preds:
