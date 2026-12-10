@@ -70,6 +70,7 @@ docker run -d --rm --name "$NAME" \
     -v "$(pwd)":/workspace -w /workspace \
     -e SKIP_TRAIN -e EXP -e CONVLSTM -e DLINEAR_OLD -e EVAL_ARGS \
     -e SKIP_DLINEAR -e SKIP_CONVLSTM -e SCALER -e CONVLSTM_3D -e DLINEAR_3D -e REMAKE_DATA \
+    -e DL_BATCH -e DL_EPOCHS -e DL_KERNEL -e CL_BATCH -e CL_EPOCHS -e CL_FILTERS \
     "$IMAGE" \
     bash -c "bash '$SCRIPT' 2>&1 | tee '$LOG'; exit \${PIPESTATUS[0]}" >/dev/null
 

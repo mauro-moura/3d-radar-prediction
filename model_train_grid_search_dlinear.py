@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-fold-models", action="store_true",
                         help="Also save each fold model (not needed for evaluation).")
+    parser.add_argument("--no-cv", action="store_true",
+                        help="Skip the grid search/CV: train only the final model (grid must have one combination)")
     args = parser.parse_args()
 
     for k in args.kernels:
@@ -79,8 +81,14 @@ def main():
     print(f"Total combinations: {len(grid)}")
     kf = KFold(n_splits=args.n_splits, shuffle=True, random_state=args.seed)
 
+    if args.no_cv:
+        if len(grid) != 1:
+            raise SystemExit(f"--no-cv needs exactly one combination, got {len(grid)}")
+        print("--no-cv: skipping cross-validation, training the final model with", grid[0])
+        best = {"params": grid[0]}
+
     results = []
-    for gi, params in enumerate(grid):
+    for gi, params in enumerate([] if args.no_cv else grid):
         print(f"[{gi + 1}/{len(grid)}] Testing params: {params}")
         fold_mse = []
         for fi, (train_idx, val_idx) in enumerate(kf.split(X)):
@@ -109,11 +117,12 @@ def main():
         with open(os.path.join(args.output_path, f"DLinear_grid_{args.exp_name}.json"), "w") as f:
             json.dump(results, f, indent=2)
 
-    results = sorted(results, key=lambda r: r["mse"])
-    best = results[0]
-    print("Grid search completed. Best:", best)
-    with open(os.path.join(args.output_path, f"DLinear_grid_{args.exp_name}.json"), "w") as f:
-        json.dump(results, f, indent=2)
+    if not args.no_cv:
+        results = sorted(results, key=lambda r: r["mse"])
+        best = results[0]
+        print("Grid search completed. Best:", best)
+        with open(os.path.join(args.output_path, f"DLinear_grid_{args.exp_name}.json"), "w") as f:
+            json.dump(results, f, indent=2)
 
     # Final model on all training windows with the best params
     bp = best["params"]

@@ -2,8 +2,12 @@
 # Single-level experiment: how much does the altitude dimension help?
 #
 # The 6-level cubes are reduced to ONE level, the column maximum (CMAX) over
-# altitude, and DLinear + ConvLSTM are retrained on it with the same grids and
-# CV as the full-altitude models. Everything is evaluated against the CMAX
+# altitude, and DLinear + ConvLSTM are retrained on it in ONE run each (no grid
+# search / CV) with the best hyperparameters found for the full-altitude models:
+#   DLinear : batch 16, 50 epochs, kernel 5     (outputs/DLinear_grid_kernel_fix.json)
+#   ConvLSTM: batch 8, 100 epochs, filters 16,8 (paper Table 3, ConvLSTM_12_test_run)
+# Training = final-model protocol: all windows, validation_split 0.15,
+# EarlyStopping. Everything is evaluated against the CMAX
 # test target, including the full-altitude models (prediction reduced with max
 # over altitude, ":colmax"), so all rows of metrics.csv are comparable.
 #
@@ -17,6 +21,8 @@
 #   SKIP_DLINEAR=1 / SKIP_CONVLSTM=1   skip one of the trainings
 #   SCALER=scaler_all_days.save (default if present, else scaler.save)
 #   CONVLSTM_3D, DLINEAR_3D     full-altitude models for the comparison
+#   DL_BATCH=16 DL_EPOCHS=50 DL_KERNEL=5
+#   CL_BATCH=8  CL_EPOCHS=100 CL_FILTERS=16,8
 #   EVAL_ARGS="..."             extra args for evaluate_models.py
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -35,6 +41,8 @@ DLINEAR_3D=${DLINEAR_3D:-outputs/DLinear_final_model_kernel_fix.keras}
 DLINEAR_1L=outputs/DLinear_final_model_${EXP}.keras
 CONVLSTM_1L=outputs/ConvLSTM_final_model_${EXP}.keras
 OUT_DIR=${OUT_DIR:-outputs/eval_${EXP}_$(date +%Y%m%d_%H%M%S)}
+DL_BATCH=${DL_BATCH:-16}; DL_EPOCHS=${DL_EPOCHS:-50}; DL_KERNEL=${DL_KERNEL:-5}
+CL_BATCH=${CL_BATCH:-8};  CL_EPOCHS=${CL_EPOCHS:-100}; CL_FILTERS=${CL_FILTERS:-16,8}
 export TF_CPP_MIN_LOG_LEVEL=${TF_CPP_MIN_LOG_LEVEL:-2}
 
 echo "== $(date) | host $(hostname) | python: $($PYTHON --version 2>&1) | scaler: $SCALER"
@@ -48,15 +56,17 @@ else
 fi
 
 if [[ "${SKIP_TRAIN:-0}" != 1 && "${SKIP_DLINEAR:-0}" != 1 ]]; then
-    echo "== [2/4] DLinear grid search on CMAX — $(date)"
-    $PYTHON model_train_grid_search_dlinear.py --data-path "$TRAIN_1L" --exp-name "$EXP" --kernels 3 5
+    echo "== [2/4] DLinear on CMAX (single run: batch $DL_BATCH, epochs $DL_EPOCHS, kernel $DL_KERNEL) — $(date)"
+    $PYTHON model_train_grid_search_dlinear.py --data-path "$TRAIN_1L" --exp-name "$EXP" --no-cv \
+        --kernels "$DL_KERNEL" --batch-sizes "$DL_BATCH" --epochs "$DL_EPOCHS"
 else
     echo "== [2/4] skipped DLinear training"
 fi
 
 if [[ "${SKIP_TRAIN:-0}" != 1 && "${SKIP_CONVLSTM:-0}" != 1 ]]; then
-    echo "== [3/4] ConvLSTM grid search on CMAX — $(date)"
-    $PYTHON model_train_grid_search_convlstm_cli.py --data-path "$TRAIN_1L" --exp-name "$EXP"
+    echo "== [3/4] ConvLSTM on CMAX (single run: batch $CL_BATCH, epochs $CL_EPOCHS, filters $CL_FILTERS) — $(date)"
+    $PYTHON model_train_grid_search_convlstm_cli.py --data-path "$TRAIN_1L" --exp-name "$EXP" --no-cv \
+        --filters "$CL_FILTERS" --batch-sizes "$CL_BATCH" --epochs "$CL_EPOCHS"
 else
     echo "== [3/4] skipped ConvLSTM training"
 fi

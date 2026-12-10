@@ -58,6 +58,8 @@ def main():
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--save-fold-models", action="store_true")
+    parser.add_argument("--no-cv", action="store_true",
+                        help="Skip the grid search/CV: train only the final model (grid must have one combination)")
     args = parser.parse_args()
 
     os.makedirs(args.output_path, exist_ok=True)
@@ -77,8 +79,14 @@ def main():
     kf = KFold(n_splits=args.n_splits, shuffle=True, random_state=args.seed)
     json_path = os.path.join(args.output_path, f"ConvLSTM_grid_{args.exp_name}.json")
 
+    if args.no_cv:
+        if len(grid) != 1:
+            raise SystemExit(f"--no-cv needs exactly one combination, got {len(grid)}")
+        print("--no-cv: skipping cross-validation, training the final model with", grid[0])
+        best = {"params": grid[0]}
+
     results = []
-    for gi, params in enumerate(grid):
+    for gi, params in enumerate([] if args.no_cv else grid):
         print(f"[{gi + 1}/{len(grid)}] Testing params: {params}")
         fold_mse = []
         for fi, (train_idx, val_idx) in enumerate(kf.split(X)):
@@ -106,11 +114,12 @@ def main():
         with open(json_path, "w") as f:
             json.dump(results, f, indent=2)
 
-    results = sorted(results, key=lambda r: r["mse"])
-    best = results[0]
-    print("Grid search completed. Best:", best)
-    with open(json_path, "w") as f:
-        json.dump(results, f, indent=2)
+    if not args.no_cv:
+        results = sorted(results, key=lambda r: r["mse"])
+        best = results[0]
+        print("Grid search completed. Best:", best)
+        with open(json_path, "w") as f:
+            json.dump(results, f, indent=2)
 
     bp = best["params"]
     model = build_model(X.shape[1:], bp["filters"])
