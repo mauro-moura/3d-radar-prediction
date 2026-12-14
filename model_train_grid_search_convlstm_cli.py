@@ -60,15 +60,17 @@ def main():
     parser.add_argument("--save-fold-models", action="store_true")
     parser.add_argument("--no-cv", action="store_true",
                         help="Skip the grid search/CV: train only the final model (grid must have one combination)")
+    parser.add_argument("--fix-axes", action="store_true",
+                        help="Transpose (lat,lon,alt)->(alt,lat,lon) instead of the legacy reshape (see utils.prepare_data)")
     args = parser.parse_args()
 
     os.makedirs(args.output_path, exist_ok=True)
-    cfg = {"architecture": "ConvLSTM"}
+    cfg = {"architecture": "ConvLSTM", "fix_axes": args.fix_axes}
 
     ds = xr.open_dataset(args.data_path)
     arr = ds[args.target_var].values
     X, y = prepare_data(arr, args.seq_len, args.pred_len, cfg=cfg)
-    print("Data:", args.data_path, arr.shape, "| X shape:", X.shape, "| y shape:", y.shape)
+    print("fix_axes:", args.fix_axes, "| Data:", args.data_path, arr.shape, "| X shape:", X.shape, "| y shape:", y.shape)
 
     grid = list(ParameterGrid({
         "filters": args.filters,

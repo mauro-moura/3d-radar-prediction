@@ -2,11 +2,25 @@
 import numpy as np
 
 def prepare_data(arr, seq_len, pred_len=1, cfg=None):
+    """arr: (time, lat, lon, alt).
+
+    cfg["fix_axes"] (ConvLSTM only, default False): transpose the cube to
+    (alt, lat, lon) instead of reshaping it. The plain reshape below, used by
+    every model trained before, scrambles the spatial axes when alt > 1 (with
+    alt == 1 both are identical). Keep it False to reproduce/evaluate old models.
+    X: (N, seq_len, alt, lat, lon, 1) and y: (N, alt, lat, lon, 1) with fix_axes.
+    """
+    cfg = cfg or {}
+    if cfg.get("fix_axes") and cfg.get("architecture") != "DLinear":
+        arr = np.transpose(arr, (0, 3, 1, 2))  # (time, alt, lat, lon): reshape below is now a no-op
     timestamps = arr.shape[0]
     data_points = 1 # e.g., 1 variable/feature
-    altitude = arr.shape[-1]
-    latitude = arr.shape[1]
-    longitude = arr.shape[2]
+    if cfg.get("fix_axes") and cfg.get("architecture") != "DLinear":
+        altitude, latitude, longitude = arr.shape[1], arr.shape[2], arr.shape[3]
+    else:
+        altitude = arr.shape[-1]
+        latitude = arr.shape[1]
+        longitude = arr.shape[2]
 
     arr = arr.reshape(timestamps, data_points, altitude, latitude, longitude)
 

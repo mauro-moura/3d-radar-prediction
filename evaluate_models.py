@@ -28,6 +28,8 @@ Single-level (CMAX) experiment: with --test-data output_data/test_data_cmax.nc,
 a model trained on the full altitude cube can still be compared by appending
 ":colmax" to its spec ("Label=path:convlstm:colmax"): it is fed --test-data-3d
 and its prediction is reduced with max over altitude.
+Append ":fixaxes" for ConvLSTM models trained with --fix-axes (input transposed
+to (alt, lat, lon) instead of the legacy reshape).
 """
 import os
 import json
@@ -67,19 +69,21 @@ def contiguous_mask(times, seq_len, pred_len, step_minutes):
 # Models
 # --------------------------------------------------------------------------- #
 def parse_model_spec(spec):
-    """"Label=path[:dlinear|convlstm][:colmax]" -> (label, path, arch, colmax)."""
+    """"Label=path[:dlinear|convlstm][:colmax][:fixaxes]" -> (label, path, arch, colmax, fix_axes)."""
     label, _, rest = spec.partition("=")
-    path, arch, colmax = rest, None, False
-    while path.rsplit(":", 1)[-1].lower() in ("dlinear", "convlstm", "colmax"):
+    path, arch, colmax, fix_axes = rest, None, False, False
+    while path.rsplit(":", 1)[-1].lower() in ("dlinear", "convlstm", "colmax", "fixaxes"):
         path, flag = path.rsplit(":", 1)
         flag = flag.lower()
         if flag == "colmax":
             colmax = True
+        elif flag == "fixaxes":
+            fix_axes = True
         else:
             arch = flag
     if arch is None:
         arch = "dlinear" if "dlinear" in (label + os.path.basename(path)).lower() else "convlstm"
-    return label.strip(), path.strip(), arch, colmax
+    return label.strip(), path.strip(), arch, colmax, fix_axes
 
 
 def load_model(path, arch, seq_len, pred_len, features):
@@ -99,12 +103,15 @@ def load_model(path, arch, seq_len, pred_len, features):
                                       custom_objects={"DLinear": DLinear, "mse": tf.keras.metrics.mse})
 
 
-def predict_model(path, arch, arr, seq_len, pred_len, batch_size):
-    cfg = {"architecture": "DLinear" if arch == "dlinear" else "ConvLSTM"}
+def predict_model(path, arch, arr, seq_len, pred_len, batch_size, fix_axes=False):
+    cfg = {"architecture": "DLinear" if arch == "dlinear" else "ConvLSTM", "fix_axes": fix_axes}
     X, _ = prepare_data(arr, seq_len, pred_len, cfg=cfg)
     features = int(np.prod(arr.shape[1:]))
     model = load_model(path, arch, seq_len, pred_len, features)
     pred = model.predict(X, batch_size=batch_size, verbose=0)
+    if fix_axes and arch != "dlinear":
+        # (N, alt, lat, lon, 1) -> (N, lat, lon, alt)
+        return np.transpose(pred[..., 0], (0, 2, 3, 1))
     # Flat memory order of the output equals the order of the original frame,
     # so a plain reshape recovers (N, lat, lon, alt) for both architectures.
     return pred.reshape((X.shape[0],) + arr.shape[1:])
@@ -295,7 +302,7 @@ def main():
 
     arr3d = None
     for spec in args.model:
-        label, path, arch, colmax = parse_model_spec(spec)
+        label, path, arch, colmax, fix_axes = parse_model_spec(spec)
         if not os.path.exists(path):
             print(f"WARNING: {path} not found; skipping {label}")
             continue
@@ -307,10 +314,10 @@ def main():
                 arr3d = ds3[args.target_var].values
                 print("3-D test array (for :colmax models):", arr3d.shape)
             print(f"Predicting with {label} ({arch}, full altitude -> column max) from {path}")
-            p = predict_model(path, arch, arr3d, s, args.pred_len, args.batch_size).max(axis=-1, keepdims=True)
+            p = predict_model(path, arch, arr3d, s, args.pred_len, args.batch_size, fix_axes).max(axis=-1, keepdims=True)
         else:
             print(f"Predicting with {label} ({arch}) from {path}")
-            p = predict_model(path, arch, arr, s, args.pred_len, args.batch_size)
+            p = predict_model(path, arch, arr, s, args.pred_len, args.batch_size, fix_axes)
         if p.shape != arr[s:].shape:
             raise SystemExit(f"{label}: prediction shape {p.shape} != target shape {arr[s:].shape}")
         preds[label] = inverse(scaler, p)
